@@ -91,6 +91,30 @@ def normalize_tr_typos(text: str) -> str:
     return _WHITESPACE_RE.sub(" ", out).strip()
 
 
+_DETAIL_REQUEST = re.compile(r"\b(?:(?:tam|oldukca)\s+)?(?:ayrintili|detayli(?:ca)?|kapsamli)(?:\s+olarak)?\b|\bin detail\b")
+_TOPIC_COMMAND = re.compile(
+    r"\b(?:(?:hakkinda|konusunda)\s+(?:genel\s+)?bilgi(?:\s+ver)?|"
+    r"tell me about|give me (?:an overview of|information about)|what is|who is|"
+    r"lutfen|bana|anlat|acikla|nedir|kimdir)\b"
+)
+
+
+def wants_detail(question: str) -> bool:
+    return bool(_DETAIL_REQUEST.search(_fold_tr_ascii(question)))
+
+
+def extract_topic(question: str) -> str:
+    """Konu metnini istek kalıplarından ayırırken özgün yazımı korur."""
+    original = normalize_tr_typos(question)
+    folded = _fold_tr_ascii(original)
+    ignored = [*_DETAIL_REQUEST.finditer(folded), *_TOPIC_COMMAND.finditer(folded)]
+    chars = list(original)
+    for match in ignored:
+        chars[match.start():match.end()] = " " * (match.end() - match.start())
+    topic = " ".join("".join(chars).split()).strip(" ?!.,:;-") or original
+    return topic[:1].replace("i", "İ").upper() + topic[1:]
+
+
 def clean_report_title(title: str) -> str:
     """Rapor başlığındaki gereksiz önekleri ve konuşma emirlerini temizler; çok cümleli uzun istemlerde ilk ana soruyu alır."""
     cleaned = _WHITESPACE_RE.sub(" ", _BIDI_STRIP_RE.sub("", title or "")).strip()
@@ -238,6 +262,23 @@ def is_page_accessible(content: str, url: str = "") -> bool:
     return True
 
 
+def is_review_source(url: str) -> bool:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    domains = (
+        "tripadvisor.com", "tripadvisor.com.tr", "foursquare.com", "eksisozluk.com",
+        "eksisozluk1923.com", "eksisozluk42.com", "yelp.com", "reddit.com",
+    )
+    return (
+        any(host == domain or host.endswith("." + domain) for domain in domains)
+        or any(label in {"forum", "forums"} for label in host.split("."))
+        or bool(re.search(r"/(?:forum|forums)(?:/|$)", parts.path, re.IGNORECASE))
+        or host.startswith("maps.google.")
+        or host in {"maps.app.goo.gl", "g.page"}
+        or (bool(re.fullmatch(r"(?:www\.)?google\.[a-z.]+", host)) and parts.path.startswith("/maps"))
+    )
+
+
 def classify_source_type(
     url: str,
     title: str,
@@ -251,11 +292,20 @@ def classify_source_type(
     if host.startswith("www."):
         host = host[4:]
     combined = f"{title} {publisher} {author or ''} {content[:400]}".lower()
-
-    if any(d in host for d in ("youtube.com", "youtu.be", "vimeo.com", "tiktok.com", "x.com", "twitter.com", "instagram.com", "reddit.com")) or any(
-        k in combined for k in ("youtube", "video transkript", "video transcript", "sosyal medya")
+    social_domains = (
+        "youtube.com", "youtu.be", "vimeo.com", "tiktok.com", "x.com", "twitter.com",
+        "instagram.com", "facebook.com", "fb.com", "reddit.com",
+    )
+    if any(host == domain or host.endswith("." + domain) for domain in social_domains) or any(
+        k in combined for k in ("youtube", "video transkript", "video transcript")
     ):
         return SourceType.VIDEO_SOCIAL_MEDIA
+    if any(host == domain or host.endswith("." + domain) for domain in ("wikipedia.org", "britannica.com", "kureansiklopedi.com")):
+        return SourceType.ENCYCLOPEDIA
+    if is_review_source(url) or host.startswith(("sertifika.", "kurs.", "courses.")):
+        return SourceType.NEWS_BLOG_OPINION
+    if host.endswith((".gov", ".gov.tr", ".bel.tr", ".tsk.tr", ".mil", ".europa.eu")):
+        return SourceType.OFFICIAL_INSTITUTION
 
     if any(host.endswith(suf) for suf in (".edu", ".edu.tr", ".ac.uk")) or any(
         d in host
@@ -277,7 +327,7 @@ def classify_source_type(
     ) or any(k in combined for k in ("peer-reviewed", "hakemli", "doi:", "journal of", "randomized cohort", "dergisi", "meta-sentez")):
         return SourceType.ACADEMIC_PEER_REVIEWED
 
-    if any(host.endswith(suf) for suf in (".gov", ".gov.tr", ".europa.eu")) or any(
+    if any(host.endswith(suf) for suf in (".gov", ".gov.tr", ".tsk.tr", ".mil", ".europa.eu")) or any(
         d in host for d in ("who.int", "oecd.org", "imf.org", "worldbank.org", "ilo.org", "tuik.gov.tr", "unesco.org")
     ) or any(k in combined for k in ("bakanlığı", "valiliği", "belediyesi", "müdürlüğü", "resmî istatistik")):
         return SourceType.OFFICIAL_INSTITUTION
@@ -313,7 +363,7 @@ def _content_tokens(text: str) -> set[str]:
 
 def compute_topical_relevance(question: str, text: str, title: str = "") -> tuple[float, str]:
     """Soru ile kaynak/iddia arasındaki konu ve zaman uygunluğunu puanlar."""
-    q_toks = _content_tokens(question)
+    q_toks = _content_tokens(extract_topic(question))
     if not q_toks:
         return 1.0, "Konu eşleşmesi değerlendirildi"
     doc_toks = _content_tokens(f"{title} {text}")
@@ -385,6 +435,7 @@ def evaluate_source_quality_and_relevance(
         SourceType.RESEARCH_ORG_REPORT: 0.78,
         SourceType.CORPORATE_PRIMARY_DATA: 0.76,
         SourceType.TRUSTED_SECONDARY_ANALYSIS: 0.65,
+        SourceType.ENCYCLOPEDIA: 0.72,
         SourceType.NEWS_BLOG_OPINION: 0.45,
         SourceType.VIDEO_SOCIAL_MEDIA: 0.30,
     }
@@ -440,6 +491,7 @@ def _detect_temporal_or_topical_irrelevance(
     statement: str,
     quote: str,
     research_question: str,
+    supporting_sources: list[SourceRecord],
 ) -> str | None:
     """Tarihsel arka planı (ör. 2022) veya tamamen ilgisiz metinleri (C5 regresyonu) eler."""
     if not research_question:
@@ -455,7 +507,12 @@ def _detect_temporal_or_topical_irrelevance(
             )
 
     rel_score, _ = compute_topical_relevance(research_question, f"{statement} {quote}")
-    if rel_score < 0.15:
+    source_context = any(
+        source.relevance_score >= 0.5
+        and compute_topical_relevance(research_question, "", source.title)[0] >= 0.5
+        for source in supporting_sources
+    )
+    if rel_score < 0.15 and not source_context:
         return "Alıntı ve iddia araştırma sorusuyla doğrudan konu bütünlüğü taşımamaktadır."
     return None
 
@@ -569,7 +626,7 @@ def enforce_verification_guardrails(
                 source_id=item.source_id,
                 chunk_id=item.chunk_id,
                 quote=normalize_whitespace_nfc(item.quote),
-                role=item.role,
+                role=EvidenceRole.CONTEXT if src.source_type == SourceType.VIDEO_SOCIAL_MEDIA else item.role,
                 quote_language=item.quote_language,
                 explanatory_note=item.explanatory_note,
             )
@@ -583,7 +640,7 @@ def enforce_verification_guardrails(
 
     supporting_items = [v for v in valid_items if v.role == EvidenceRole.SUPPORTING]
     independent_ids = get_independent_source_ids(
-        [v.source_id for v in supporting_items] or [v.source_id for v in valid_items],
+        [v.source_id for v in supporting_items] or [v.source_id for v in valid_items if v.role != EvidenceRole.CONTEXT],
         sources_by_id,
     )
     independent_count = len(independent_ids)
@@ -592,6 +649,8 @@ def enforce_verification_guardrails(
 
     if verdict == VerdictStatus.SUPPORTED:
         if not supporting_items:
+            if any(sources_by_id[item.source_id].source_type == SourceType.VIDEO_SOCIAL_MEDIA for item in valid_items):
+                claim_nature = "opinion_commentary"
             verdict = VerdictStatus.INSUFFICIENT
             extra = (
                 "Programatik kanıt denetimi: Geçerli ve kesilmemiş bir birebir alıntı doğrulanamadığı için karar 'Kanıt yetersiz' olarak düşürüldü."
@@ -618,7 +677,8 @@ def enforce_verification_guardrails(
             # C5: Tarihsel arka plan / konu uyumsuzluğu
             if verdict == VerdictStatus.SUPPORTED:
                 irr_err = _detect_temporal_or_topical_irrelevance(
-                    claim.statement, all_quote_text, research_question
+                    claim.statement, " ".join(item.quote for item in supporting_items), research_question,
+                    [sources_by_id[item.source_id] for item in supporting_items],
                 )
                 if irr_err:
                     verdict = VerdictStatus.IRRELEVANT
