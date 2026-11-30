@@ -4,6 +4,9 @@ Türkçe veya İngilizce araştırma sorularını alt sorulara bölen, web kayna
 
 Python 3.11 veya üzeri gerekir.
 
+
+[Önce–sonra ekran görüntüleri ve değişiklik dökümü](docs/degisiklikler.md).
+
 ## Kurulum ve Başlatma (Windows)
 
 ```powershell
