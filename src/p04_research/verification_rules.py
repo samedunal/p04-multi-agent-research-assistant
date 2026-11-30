@@ -46,7 +46,7 @@ _STOPWORDS = {
     "ve", "ile", "bir", "bu", "su", "o", "mi", "mi", "mu", "ne", "nasil",
     "neden", "hangi", "kac", "gibi", "icin", "olarak", "daha", "cok", "en", "da", "de",
     "bana", "git", "bul", "arastir", "getir", "soyle", "anlat", "yaz", "ver", "bunu",
-    "sunu", "hakkinda", "konusunda", "lutfen", "kadar", "uzerine", "ilgili", "olan",
+    "sunu", "hakkinda", "konusunda", "bilgi", "lutfen", "kadar", "uzerine", "ilgili", "olan",
     "olur", "yapar", "yapilir", "yuzden", "gore", "sonra", "once", "kendi",
     "the", "and", "for", "with", "that", "this", "what", "how", "why", "which", "are",
     "can", "will", "from", "into", "about", "yilinda", "etkisi", "nedir", "nelerdir",
@@ -374,7 +374,7 @@ def compute_topical_relevance(question: str, text: str, title: str = "") -> tupl
     d_years = set(_YEAR_RE.findall(f"{title} {text}"))
     if q_years and d_years and not (q_years & d_years):
         # Farklı yıl belirtilmişse uygunluk puanını düşür
-        ratio = max(0.15, ratio * 0.45)
+        ratio = max(0.15, ratio * 0.45) if overlap else 0.0
         return round(ratio, 2), f"Zaman aralığı uyuşmazlığı (soru: {sorted(q_years)}, metin: {sorted(d_years)})"
 
     if ratio >= 0.5:
